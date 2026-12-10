@@ -1,0 +1,1 @@
+"""SkillFolio API application package."""
