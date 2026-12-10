@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter
 
-from skillfolio_api.api.v1.endpoints import health
+from skillfolio_api.api.v1.endpoints import auth, health, llm_key
 
 api_router = APIRouter()
 api_router.include_router(health.router, prefix="/health", tags=["health"])
+api_router.include_router(auth.router, tags=["auth"])
+api_router.include_router(llm_key.router, tags=["llm credentials"])

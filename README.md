@@ -23,6 +23,15 @@ Set `DATABASE_URL` in `.env` to point to your PostgreSQL database. For the provi
 
 The API is available at <http://localhost:8000>, interactive API docs at <http://localhost:8000/docs>, and the readiness probe at <http://localhost:8000/api/v1/health/ready>.
 
+## Authentication and LLM keys
+
+- `POST /api/v1/register` creates a user. Provide `user_name`, `first_name`, `last_name`, and `password` (minimum 8 characters).
+- `POST /api/v1/login` accepts `user_name` and `password`, and returns a bearer `accessToken` with a one-week expiry.
+- `GET /api/v1/auth/check-username?username=adarsh` checks username availability and returns `{"username":"adarsh","exists":false}` when it is available. The check ignores case.
+- `PUT /api/v1/llmkey` requires `Authorization: Bearer <access_token>`. Provide `provider` (defaults to `openai`) and `api_key`. An empty `api_key` clears that provider's saved key. The API never returns the secret.
+
+Passwords are hashed with Argon2. LLM keys are encrypted at rest; set `LLM_ENCRYPTION_KEY` to a Fernet key before saving one. Keep that key and `JWT_SECRET_KEY` in the deployment secret manager, and use unique, random values outside local development. LLM keys remain unconfigured until the endpoint receives a non-empty value.
+
 ## Database migrations
 
 Create a migration after adding or changing SQLAlchemy models:

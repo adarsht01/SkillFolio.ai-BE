@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "postgresql+asyncpg://skillfolio:skillfolio@localhost:5432/skillfolio"
     cors_origins: str = ""
+    jwt_secret_key: str = "local-only-change-this-secret"
+    llm_encryption_key: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:
