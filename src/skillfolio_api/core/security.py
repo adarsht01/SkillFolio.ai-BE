@@ -5,10 +5,12 @@ from uuid import UUID
 
 import jwt
 from cryptography.fernet import Fernet
-from fastapi import HTTPException, status
+from fastapi import status
 from pwdlib import PasswordHash
 
+from skillfolio_api.core.api_errors import ApiException
 from skillfolio_api.core.config import get_settings
+from skillfolio_api.core.error_messages import ErrorCode, ErrorMessages
 
 ACCESS_TOKEN_LIFETIME = timedelta(days=7)
 password_hash = PasswordHash.recommended()
@@ -42,9 +44,10 @@ def decode_access_token(token: str) -> UUID:
         payload = jwt.decode(token, get_settings().jwt_secret_key, algorithms=["HS256"])
         return UUID(payload["sub"])
     except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token",
+        raise ApiException(
+            status.HTTP_401_UNAUTHORIZED,
+            ErrorCode.INVALID_TOKEN,
+            ErrorMessages.INVALID_TOKEN,
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
@@ -55,9 +58,10 @@ def _credential_cipher() -> Fernet:
     try:
         return Fernet(key.encode("ascii"))
     except (ValueError, UnicodeEncodeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="LLM key encryption is not configured",
+        raise ApiException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.LLM_ENCRYPTION_NOT_CONFIGURED,
+            ErrorMessages.LLM_ENCRYPTION_NOT_CONFIGURED,
         ) from exc
 
 

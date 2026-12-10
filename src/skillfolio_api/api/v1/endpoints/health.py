@@ -2,13 +2,15 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from skillfolio_api.core.api_errors import ApiException, COMMON_ERROR_RESPONSES
+from skillfolio_api.core.error_messages import ErrorCode, ErrorMessages
 from skillfolio_api.db.session import get_db_session
 
-router = APIRouter()
+router = APIRouter(responses=COMMON_ERROR_RESPONSES)
 
 
 @router.get("/live", summary="Check that the API process is running")
@@ -25,8 +27,9 @@ async def readiness(
     try:
         await session.execute(text("SELECT 1"))
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database is unavailable",
+        raise ApiException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.DATABASE_UNAVAILABLE,
+            ErrorMessages.DATABASE_UNAVAILABLE,
         ) from exc
     return {"status": "ok"}

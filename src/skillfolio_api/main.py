@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from skillfolio_api.api.v1.api import api_router
+from skillfolio_api.core.api_errors import install_error_handlers
 from skillfolio_api.core.config import get_settings
 from skillfolio_api.db.session import engine
 
@@ -33,6 +34,7 @@ def create_app() -> FastAPI:
         debug=settings.debug,
         lifespan=lifespan,
     )
+    install_error_handlers(application)
     if settings.cors_origin_list:
         application.add_middleware(
             CORSMiddleware,

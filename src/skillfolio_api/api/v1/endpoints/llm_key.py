@@ -1,14 +1,16 @@
 """Authenticated endpoint for configuring a user's LLM API key."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, status
 from sqlalchemy import select
 
 from skillfolio_api.api.dependencies import CurrentUser, DatabaseSession
+from skillfolio_api.core.api_errors import ApiException, COMMON_ERROR_RESPONSES
+from skillfolio_api.core.error_messages import ErrorCode, ErrorMessages
 from skillfolio_api.core.security import encrypt_llm_key
 from skillfolio_api.models.llm_credential import LlmCredential
 from skillfolio_api.schemas.llm import LlmKeyRequest, LlmKeyResponse
 
-router = APIRouter()
+router = APIRouter(responses=COMMON_ERROR_RESPONSES)
 
 
 @router.put("/llmkey", response_model=LlmKeyResponse)
@@ -18,7 +20,11 @@ async def configure_llm_key(
     """Save an encrypted provider key, or clear it when the value is empty."""
     provider = payload.provider.strip().lower()
     if not provider:
-        raise HTTPException(status_code=422, detail="Provider cannot be blank")
+        raise ApiException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ErrorCode.INVALID_PROVIDER,
+            ErrorMessages.INVALID_PROVIDER,
+        )
     credential = await session.scalar(
         select(LlmCredential).where(
             LlmCredential.user_id == current_user.id,

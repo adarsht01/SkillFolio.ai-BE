@@ -25,12 +25,31 @@ The API is available at <http://localhost:8000>, interactive API docs at <http:/
 
 ## Authentication and LLM keys
 
-- `POST /api/v1/register` creates a user. Provide `user_name`, `first_name`, `last_name`, and `password` (minimum 8 characters).
+- `POST /api/v1/register` creates a user. Usernames must be 4-64 characters, contain no spaces, and not start with a digit. First and last names must each contain at least two letters and no spaces or punctuation. Passwords must contain at least 8 characters.
 - `POST /api/v1/login` accepts `user_name` and `password`, and returns a bearer `accessToken` with a one-week expiry.
-- `GET /api/v1/auth/check-username?username=adarsh` checks username availability and returns `{"username":"adarsh","exists":false}` when it is available. The check ignores case.
+- `GET /api/v1/auth/check-username?username=adarsh` checks username availability and returns `{"username":"adarsh","exists":false}` when it is available. It applies the username rules above and ignores case.
+- `PUT /api/v1/users` requires a bearer token and accepts multipart form data. Send any of `user_name`, `first_name`, `last_name`, and `profile_pic` (JPEG, PNG, or WebP, up to 5 MB). Set `remove_profile_pic=true` to remove the current picture. Profile fields use the same validation as registration; duplicate usernames return `409 Conflict`.
 - `PUT /api/v1/llmkey` requires `Authorization: Bearer <access_token>`. Provide `provider` (defaults to `openai`) and `api_key`. An empty `api_key` clears that provider's saved key. The API never returns the secret.
 
 Passwords are hashed with Argon2. LLM keys are encrypted at rest; set `LLM_ENCRYPTION_KEY` to a Fernet key before saving one. Keep that key and `JWT_SECRET_KEY` in the deployment secret manager, and use unique, random values outside local development. LLM keys remain unconfigured until the endpoint receives a non-empty value.
+
+Profile pictures are uploaded to the configured Supabase Storage bucket through its S3-compatible endpoint. Set `SUPABASE_ACCESS_KEY_ID`, `SUPABASE_SECRET_ACCESS_KEY`, `SUPABASE_ENDPOINT`, `SUPABASE_REGION`, and `SUPABASE_BUCKET_NAME`. The endpoint value should be the S3 endpoint shown in the Supabase Storage S3 configuration.
+
+## Error responses
+
+Errors use the same JSON envelope throughout the API. Validation errors include field-level details, while other errors return a stable machine-readable code and a readable message. For example, an empty profile update returns:
+
+```json
+{
+  "error": {
+    "code": "empty_profile_update",
+    "message": "Provide at least one profile field to update.",
+    "details": null
+  }
+}
+```
+
+Shared error codes and messages live in `src/skillfolio_api/core/error_messages.py`; the response schema and exception handlers are in `schemas/errors.py` and `core/api_errors.py`.
 
 ## Database migrations
 

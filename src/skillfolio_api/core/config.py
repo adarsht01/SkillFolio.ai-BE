@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     jwt_secret_key: str = "local-only-change-this-secret"
     llm_encryption_key: str = ""
+    supabase_access_key_id: str = ""
+    supabase_secret_access_key: str = ""
+    supabase_endpoint: str = ""
+    supabase_region: str = ""
+    supabase_bucket_name: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:
