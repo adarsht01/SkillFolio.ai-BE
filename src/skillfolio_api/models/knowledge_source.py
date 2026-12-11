@@ -1,16 +1,17 @@
-"""Uploaded or manually entered knowledge owned by a user."""
+"""Uploaded files and manually entered text owned by a user."""
 
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    BigInteger,
-    CheckConstraint,
     DateTime,
+    Enum as SqlEnum,
     ForeignKey,
     Index,
     String,
+    Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -18,26 +19,25 @@ from sqlalchemy.dialects.postgresql import UUID as PostgresUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from skillfolio_api.db.base import Base
+from skillfolio_api.models.knowledge_enums import KnowledgeSourceStatus, KnowledgeSourceType
 
 if TYPE_CHECKING:
-    from skillfolio_api.models.knowledge_source_chunk import KnowledgeSourceChunk
+    from skillfolio_api.models.knowledge_item import KnowledgeItem
     from skillfolio_api.models.user import User
 
 
+def _enum_values(enum_class: type[KnowledgeSourceType] | type[KnowledgeSourceStatus]) -> list[str]:
+    """Persist enum values rather than Python enum member names."""
+    return [member.value for member in enum_class]
+
+
 class KnowledgeSource(Base):
-    """One resume, certificate, or manual knowledge entry."""
+    """A file or manually entered text that provides knowledge items."""
 
     __tablename__ = "knowledge_sources"
     __table_args__ = (
-        CheckConstraint(
-            "source_type IN ('resume', 'certificate', 'manual')",
-            name="ck_knowledge_sources_source_type",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'processing', 'ready', 'failed', 'deleting')",
-            name="ck_knowledge_sources_status",
-        ),
         Index("ix_knowledge_sources_user_id", "user_id"),
+        UniqueConstraint("id", "user_id", name="uq_knowledge_sources_id_user"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -48,29 +48,39 @@ class KnowledgeSource(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    source_name: Mapped[str] = mapped_column(String(255), nullable=False)
-
-    # Store an object key for files. Generate a short-lived presigned URL when serving a file.
-    storage_provider: Mapped[str | None] = mapped_column(String(32))
-    storage_key: Mapped[str | None] = mapped_column(String(1024))
-    source_url: Mapped[str | None] = mapped_column(String(2048))
-    original_filename: Mapped[str | None] = mapped_column(String(255))
-    content_type: Mapped[str | None] = mapped_column(String(255))
-    file_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
-    sha256: Mapped[str | None] = mapped_column(String(64))
-
-    status: Mapped[str] = mapped_column(
-        String(24), nullable=False, default="pending", server_default="pending"
+    source_type: Mapped[KnowledgeSourceType] = mapped_column(
+        SqlEnum(
+            KnowledgeSourceType,
+            name="knowledge_source_type",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+    )
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    s3_object_key: Mapped[str | None] = mapped_column(String(1024))
+    bucket_name: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[KnowledgeSourceStatus] = mapped_column(
+        SqlEnum(
+            KnowledgeSourceStatus,
+            name="knowledge_source_status",
+            values_callable=_enum_values,
+        ),
+        nullable=False,
+        default=KnowledgeSourceStatus.UPLOADED,
+        server_default=KnowledgeSourceStatus.UPLOADED.value,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    is_active: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=text("true")
     )
+    raw_text: Mapped[str | None] = mapped_column(Text)
 
     user: Mapped["User"] = relationship(back_populates="knowledge_sources")
-    chunks: Mapped[list["KnowledgeSourceChunk"]] = relationship(
-        back_populates="knowledge_source", cascade="all, delete-orphan", passive_deletes=True
+    items: Mapped[list["KnowledgeItem"]] = relationship(
+        back_populates="source",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        foreign_keys="[KnowledgeItem.source_id, KnowledgeItem.user_id]",
     )
