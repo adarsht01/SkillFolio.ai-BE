@@ -18,6 +18,7 @@ class KnowledgeSourceResponse(BaseModel):
     id: UUID
     source_type: str
     file_name: str | None
+    additional_information: str | None = None
     status: KnowledgeSourceStatus
     created_at: datetime
     is_active: bool

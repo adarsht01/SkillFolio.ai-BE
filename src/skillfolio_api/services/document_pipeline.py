@@ -14,12 +14,20 @@ from pypdf import PdfReader
 from sqlalchemy import delete, select
 
 from skillfolio_api.db.session import SessionFactory
-from skillfolio_api.models.knowledge_enums import KnowledgeSourceStatus
+from skillfolio_api.models.knowledge_enums import (
+    KnowledgeCardinality,
+    KnowledgeSourceStatus,
+    KnowledgeSourceType,
+)
 from skillfolio_api.models.knowledge_item import KnowledgeItem
 from skillfolio_api.models.knowledge_source import KnowledgeSource
 from skillfolio_api.models.knowledge_type import KnowledgeType
 from skillfolio_api.models.llm_credential import LlmCredential
-from skillfolio_api.schemas.knowledge import ExtractedKnowledgeItem, KnowledgeExtraction
+from skillfolio_api.schemas.knowledge import (
+    ExtractedKnowledgeItem,
+    KnowledgeDataField,
+    KnowledgeExtraction,
+)
 from skillfolio_api.core.security import decrypt_llm_key
 from skillfolio_api.services.embeddings import embed_texts
 from skillfolio_api.services.supabase_storage import download_knowledge_document
@@ -158,8 +166,8 @@ async def _request_extraction(
 class PipelineState(TypedDict, total=False):
     source_id: UUID
     user_id: UUID
-    file_name: str
-    object_key: str
+    file_name: str | None
+    object_key: str | None
     raw_text: str
     extraction: KnowledgeExtraction
     provider: str
@@ -192,8 +200,22 @@ async def mark_processing(state: PipelineState) -> dict[str, Any]:
 
 
 async def parse_document(state: PipelineState) -> dict[str, Any]:
-    content = await asyncio.to_thread(download_knowledge_document, state["object_key"])
-    raw_text = await asyncio.to_thread(_read_document, content, state["file_name"])
+    async with SessionFactory() as session:
+        source = await session.get(KnowledgeSource, state["source_id"])
+        if source is None:
+            raise ValueError("Knowledge source no longer exists")
+        if source.source_type == KnowledgeSourceType.MANUAL:
+            raw_text = (source.raw_text or "").strip()
+            if not raw_text:
+                raise ValueError("The additional information text is empty")
+            return {"raw_text": raw_text}
+
+    file_name = state.get("file_name")
+    object_key = state.get("object_key")
+    if not file_name or not object_key:
+        raise ValueError("The file source is missing its stored document")
+    content = await asyncio.to_thread(download_knowledge_document, object_key)
+    raw_text = await asyncio.to_thread(_read_document, content, file_name)
     if not raw_text:
         raise ValueError("The document contains no extractable text")
     async with SessionFactory() as session:
@@ -244,6 +266,11 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
         "kind. For a 'many' type, emit one knowledge item per occurrence, all with the same type "
         "and cardinality; do not combine multiple records into one item or encode the records as "
         "an array in data. The fields inside each occurrence belong together in that item's data. "
+        "Skills are a specific exception: collect all technology, programming language, "
+        "framework, library, platform, and developer-tool skills into ONE TechnicalSkills item, "
+        "and collect all conceptual, process, methodology, leadership, and communication skills "
+        "into ONE ConceptualSkills item. Store each group's skills as an array under one data field; "
+        "do not create one item per skill. Use cardinality 'one' for each grouped skills item. "
         "Examples (illustrative only): PersonalInformation is 'one' and can contain name, email, "
         "and location fields in one item; current_salary is 'one'; expected_salary is 'one'. "
         "ProfessionalExperience is 'many' (emit one item per job/role); Education is 'many' "
@@ -324,6 +351,37 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
 
 async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
     extraction = state["extraction"]
+    items = extraction.items
+    async with SessionFactory() as session:
+        source = await session.get(KnowledgeSource, state["source_id"])
+        if source is None:
+            raise ValueError("Knowledge source no longer exists")
+        if source.source_type == KnowledgeSourceType.MANUAL and not items:
+            raw_text = state.get("raw_text") or source.raw_text or ""
+            if not raw_text.strip():
+                raise ValueError("The additional information source contains no text")
+            logger.warning(
+                "Structured extraction returned no items for manual source %s; preserving its text as a searchable item",
+                source.id,
+            )
+            items = [
+                ExtractedKnowledgeItem(
+                    type="AdditionalInformation",
+                    type_description="Additional candidate information entered directly by the user.",
+                    cardinality=KnowledgeCardinality.MANY,
+                    title="Additional information",
+                    data=[
+                        KnowledgeDataField(
+                            key="information",
+                            value_json=json.dumps(raw_text.strip(), ensure_ascii=False),
+                        )
+                    ],
+                    labels=["additional information"],
+                )
+            ]
+        elif not items:
+            raise ValueError("Knowledge extraction returned no items for this source")
+
     embedding_texts = [
         "\n".join(
             part
@@ -335,7 +393,7 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
             )
             if part
         )
-        for item in extraction.items
+        for item in items
     ]
     embeddings = await asyncio.to_thread(embed_texts, embedding_texts)
     async with SessionFactory() as session:
@@ -351,7 +409,7 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
         await session.execute(
             delete(KnowledgeItem).where(KnowledgeItem.source_id == source.id)
         )
-        for item, embedding in zip(extraction.items, embeddings, strict=True):
+        for item, embedding in zip(items, embeddings, strict=True):
             normalized_type = item.type.strip()
             existing = by_name.get(normalized_type.casefold())
             cardinality = existing.cardinality if existing is not None else item.cardinality
@@ -395,7 +453,9 @@ workflow.add_edge("persist_knowledge", END)
 document_graph = workflow.compile()
 
 
-async def process_document(source_id: UUID, user_id: UUID, file_name: str, object_key: str) -> None:
+async def process_document(
+    source_id: UUID, user_id: UUID, file_name: str | None, object_key: str | None
+) -> None:
     """Run the graph as a queued FastAPI background task and record failures."""
     try:
         await document_graph.ainvoke(
@@ -413,6 +473,6 @@ async def process_document(source_id: UUID, user_id: UUID, file_name: str, objec
             if source is not None:
                 source.status = KnowledgeSourceStatus.FAILED
                 source.processing_error = (
-                    "Document processing failed. Check storage and configured LLM provider settings, then retry."
+                    "Knowledge source processing failed. Check storage and configured LLM provider settings, then retry."
                 )
                 await session.commit()

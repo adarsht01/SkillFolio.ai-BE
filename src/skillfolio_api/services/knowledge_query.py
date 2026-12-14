@@ -289,8 +289,10 @@ def _embedding_text(item: KnowledgeItem) -> str:
     return "\n".join(part for part in (item.type, item.title, " ".join(item.labels), data) if part)
 
 
-async def _retrieve_semantic_matches(state: QueryState) -> dict[str, Any]:
-    """Backfill legacy rows, then retrieve the five nearest active knowledge embeddings."""
+async def _retrieve_semantic_matches(
+    state: QueryState, limit: int = SEMANTIC_KNOWLEDGE_ROWS
+) -> dict[str, Any]:
+    """Backfill legacy rows, then retrieve the nearest active knowledge embeddings."""
     async with SessionFactory() as session:
         missing = (
             await session.scalars(
@@ -333,7 +335,7 @@ async def _retrieve_semantic_matches(state: QueryState) -> dict[str, Any]:
                     KnowledgeItem.embedding.is_not(None),
                 )
                 .order_by(distance)
-                .limit(SEMANTIC_KNOWLEDGE_ROWS)
+                .limit(limit)
             )
         ).all()
 
@@ -343,23 +345,26 @@ async def _retrieve_semantic_matches(state: QueryState) -> dict[str, Any]:
 
 
 async def retrieve_items(state: QueryState) -> dict[str, Any]:
-    """Fetch exact-type rows first, falling back to semantic matches when none match."""
+    """Always retrieve semantic matches, adding exact-type rows when classification matched."""
     available_by_name = {
         item["type"].casefold(): item["type"] for item in state["available_types"]
     }
     matched_types: list[str] = []
-    seen: set[str] = set()
+    seen_types: set[str] = set()
     for candidate_type in state["classification"].expected_types:
         exact_type = available_by_name.get(candidate_type.strip().casefold())
-        if exact_type and exact_type.casefold() not in seen:
+        if exact_type and exact_type.casefold() not in seen_types:
             matched_types.append(exact_type)
-            seen.add(exact_type.casefold())
+            seen_types.add(exact_type.casefold())
 
+    semantic_limit = SEMANTIC_KNOWLEDGE_ROWS if matched_types else 10
+    semantic_result = await _retrieve_semantic_matches(state, limit=semantic_limit)
+    semantic_rows = semantic_result["rows"]
     if not matched_types:
-        return await _retrieve_semantic_matches(state)
+        return semantic_result
 
     async with SessionFactory() as session:
-        items = (
+        exact_items = (
             await session.scalars(
                 select(KnowledgeItem)
                 .join(
@@ -377,9 +382,22 @@ async def retrieve_items(state: QueryState) -> dict[str, Any]:
                 .limit(MAX_KNOWLEDGE_ROWS)
             )
         ).all()
-    if not items:
-        return await _retrieve_semantic_matches(state)
-    return {"matched_types": matched_types, "rows": [_row_payload(item) for item in items]}
+
+    # Put vector-ranked evidence first; append exact-type rows the semantic search did not return.
+    rows = list(semantic_rows)
+    seen_rows = {
+        (row["type"], row["title"], json.dumps(row["data"], ensure_ascii=False, sort_keys=True))
+        for row in rows
+    }
+    for item in exact_items:
+        row = _row_payload(item)
+        identity = (row["type"], row["title"], json.dumps(row["data"], ensure_ascii=False, sort_keys=True))
+        if identity not in seen_rows:
+            rows.append(row)
+            seen_rows.add(identity)
+
+    all_types = list(dict.fromkeys([*matched_types, *semantic_result["matched_types"]]))
+    return {"matched_types": all_types, "rows": rows}
 
 
 def reject_out_of_scope(_: QueryState) -> dict[str, Any]:

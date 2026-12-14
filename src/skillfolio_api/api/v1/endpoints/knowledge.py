@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, File, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, Form, UploadFile, status
 from openai import RateLimitError
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
@@ -131,9 +131,41 @@ async def upload_knowledge_source(
     background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     session: DatabaseSession,
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile | None, File()] = None,
+    text: Annotated[str | None, Form()] = None,
 ) -> KnowledgeSource:
-    """Store a PDF or DOCX and enqueue asynchronous extraction."""
+    """Accept a PDF/DOCX or manually entered text and enqueue extraction."""
+    has_file = file is not None and bool(file.filename)
+    manual_text = (text or "").strip()
+    if has_file == bool(manual_text):
+        raise ApiException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ErrorCode.VALIDATION_ERROR,
+            "Provide either a document file or additional information text.",
+        )
+    if manual_text and len(manual_text.split()) > 100:
+        raise ApiException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ErrorCode.VALIDATION_ERROR,
+            "Additional information must be 100 words or fewer.",
+        )
+
+    source_id = uuid4()
+    if manual_text:
+        source = KnowledgeSource(
+            id=source_id,
+            user_id=current_user.id,
+            source_type=KnowledgeSourceType.MANUAL,
+            raw_text=manual_text,
+            status=KnowledgeSourceStatus.UPLOADED,
+        )
+        session.add(source)
+        await session.commit()
+        await session.refresh(source)
+        background_tasks.add_task(process_document, source.id, current_user.id, None, None)
+        return source
+
+    assert file is not None
     file_name = Path(file.filename or "").name
     extension = Path(file_name).suffix.lower()
     if extension not in SUPPORTED_DOCUMENTS:
@@ -160,7 +192,6 @@ async def upload_knowledge_source(
         "application/pdf" if extension == ".pdf" else
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     )
-    source_id = uuid4()
     try:
         object_key = await run_in_threadpool(
             upload_knowledge_document,
@@ -318,7 +349,7 @@ async def retry_knowledge_source(
     current_user: CurrentUser,
     session: DatabaseSession,
 ) -> KnowledgeSource:
-    """Requeue a failed source using its stored document."""
+    """Requeue a failed file or manually entered text source."""
     source = await session.scalar(
         select(KnowledgeSource).where(
             KnowledgeSource.id == source_id,
@@ -329,7 +360,10 @@ async def retry_knowledge_source(
         raise ApiException(status.HTTP_404_NOT_FOUND, ErrorCode.NOT_FOUND, ErrorMessages.NOT_FOUND)
     if source.status != KnowledgeSourceStatus.FAILED:
         raise ApiException(status.HTTP_409_CONFLICT, ErrorCode.CONFLICT, ErrorMessages.CONFLICT)
-    if not source.file_name or not source.s3_object_key:
+    if source.source_type == KnowledgeSourceType.MANUAL:
+        if not source.raw_text:
+            raise ApiException(status.HTTP_409_CONFLICT, ErrorCode.CONFLICT, ErrorMessages.CONFLICT)
+    elif not source.file_name or not source.s3_object_key:
         raise ApiException(status.HTTP_409_CONFLICT, ErrorCode.CONFLICT, ErrorMessages.CONFLICT)
 
     source.status = KnowledgeSourceStatus.UPLOADED

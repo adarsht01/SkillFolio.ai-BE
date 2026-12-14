@@ -85,3 +85,10 @@ class KnowledgeSource(Base):
         passive_deletes=True,
         foreign_keys="[KnowledgeItem.source_id, KnowledgeItem.user_id]",
     )
+
+    @property
+    def additional_information(self) -> str | None:
+        """Return manually entered text for authenticated source management responses."""
+        if self.source_type == KnowledgeSourceType.MANUAL:
+            return self.raw_text
+        return None
