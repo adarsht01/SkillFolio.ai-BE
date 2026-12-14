@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,6 +25,12 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     jwt_secret_key: str = "local-only-change-this-secret"
     llm_encryption_key: str = ""
+    jina_embedding_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "JINA_EMBEDDEING_API_KEY", "JINA_EMBEDDING_API_KEY"
+        ),
+    )
     supabase_access_key_id: str = ""
     supabase_secret_access_key: str = ""
     supabase_endpoint: str = ""

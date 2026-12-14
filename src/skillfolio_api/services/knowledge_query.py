@@ -318,7 +318,9 @@ async def _retrieve_semantic_matches(
                 item.embedding = vector
             await session.commit()
 
-        query_vector = (await asyncio.to_thread(embed_texts, [state["query"]]))[0]
+        query_vector = (
+            await asyncio.to_thread(embed_texts, [state["query"]], "retrieval.query")
+        )[0]
         distance = KnowledgeItem.embedding.cosine_distance(query_vector)
         items = (
             await session.scalars(
