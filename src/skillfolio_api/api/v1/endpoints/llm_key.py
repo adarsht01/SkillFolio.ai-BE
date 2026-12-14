@@ -1,7 +1,7 @@
 """Authenticated endpoint for configuring a user's LLM API key."""
 
 from fastapi import APIRouter, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from skillfolio_api.api.dependencies import CurrentUser, DatabaseSession
 from skillfolio_api.core.api_errors import ApiException, COMMON_ERROR_RESPONSES
@@ -26,14 +26,13 @@ async def configure_llm_key(
             ErrorCode.INVALID_PROVIDER,
             ErrorMessages.INVALID_PROVIDER,
         )
-    credential = await session.scalar(
-        select(LlmCredential).where(
-            LlmCredential.user_id == current_user.id,
-            LlmCredential.provider == provider,
-        )
-    )
-
     if not payload.api_key:
+        credential = await session.scalar(
+            select(LlmCredential).where(
+                LlmCredential.user_id == current_user.id,
+                LlmCredential.provider == provider,
+            )
+        )
         if credential is not None:
             await session.delete(credential)
         current_user.llm_error = None
@@ -41,17 +40,19 @@ async def configure_llm_key(
         return LlmKeyResponse(provider=provider, configured=False)
 
     encrypted_key, key_version = encrypt_llm_key(payload.api_key)
-    if credential is None:
-        credential = LlmCredential(
+    # A user can configure only one provider key. Replacing it also switches
+    # providers when the incoming key uses a different provider.
+    await session.execute(
+        delete(LlmCredential).where(LlmCredential.user_id == current_user.id)
+    )
+    session.add(
+        LlmCredential(
             user_id=current_user.id,
             provider=provider,
             encrypted_api_key=encrypted_key,
             encryption_key_version=key_version,
         )
-        session.add(credential)
-    else:
-        credential.encrypted_api_key = encrypted_key
-        credential.encryption_key_version = key_version
+    )
     current_user.llm_error = None
     await session.commit()
     return LlmKeyResponse(provider=provider, configured=True)

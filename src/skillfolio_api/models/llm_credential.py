@@ -18,7 +18,7 @@ class LlmCredential(Base):
     """A user's encrypted API key for one LLM provider."""
 
     __tablename__ = "llm_credentials"
-    __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_llm_credentials_user_provider"),)
+    __table_args__ = (UniqueConstraint("user_id", name="uq_llm_credentials_user_id"),)
 
     id: Mapped[UUID] = mapped_column(
         PostgresUUID(as_uuid=True), primary_key=True, default=uuid4, server_default=text("gen_random_uuid()")

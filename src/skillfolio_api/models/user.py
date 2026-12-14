@@ -35,6 +35,6 @@ class User(Base):
     knowledge_sources: Mapped[list["KnowledgeSource"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
     )
-    llm_credentials: Mapped[list["LlmCredential"]] = relationship(
-        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    llm_credentials: Mapped["LlmCredential | None"] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True, uselist=False
     )
