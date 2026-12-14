@@ -48,6 +48,17 @@ class UserResponse(BaseModel):
     first_name: str
     last_name: str
     profile_pic: str | None
+    llm_error: str | None = None
+
+
+class PublicUserResponse(BaseModel):
+    """Public profile details safe to return without authentication."""
+
+    user_name: str
+    first_name: str
+    last_name: str
+    profile_pic: str | None
+    api_key_configure: bool
 
 
 class LoginRequest(BaseModel):

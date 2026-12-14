@@ -21,6 +21,7 @@ from skillfolio_api.models.knowledge_type import KnowledgeType
 from skillfolio_api.models.llm_credential import LlmCredential
 from skillfolio_api.schemas.knowledge import ExtractedKnowledgeItem, KnowledgeExtraction
 from skillfolio_api.core.security import decrypt_llm_key
+from skillfolio_api.services.embeddings import embed_texts
 from skillfolio_api.services.supabase_storage import download_knowledge_document
 
 logger = logging.getLogger(__name__)
@@ -263,8 +264,16 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
         "type. Set labels to [] when there are no useful labels. Represent data as an array of "
         "{key, value_json} entries; encode text values as valid JSON strings (including quotes), "
         "numbers and booleans as JSON literals, and use valid JSON for arrays or objects. "
-        "Use [] for data when there are no properties. Provide a short title. Do not infer facts absent "
-        "from the text. Return an empty items array when no useful facts are present.\n\n"
+        "Use [] for data when there are no properties. Preserve complete descriptions and narrative "
+        "details from the source instead of summarizing them. For ProfessionalExperience and project "
+        "records, keep the role, period, company, project name, and description as separate data fields "
+        "when present. The description field must retain the full relevant source text, including "
+        "responsibilities, technologies, implementation details, achievements, and outcomes; do not "
+        "reduce it to a one-line headline or omit details. Preserve the original wording and specifics "
+        "as closely as possible, normalizing only obvious extraction or formatting artifacts. If a "
+        "description spans multiple sentences or paragraphs, include all of it. Never invent missing "
+        "details. Provide a short title. Do not infer facts absent from the text. Return an empty items "
+        "array when no useful facts are present.\n\n"
         f"Existing types: {json.dumps(existing_types, ensure_ascii=False)}\n\n"
     )
     client = AsyncOpenAI(
@@ -315,6 +324,20 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
 
 async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
     extraction = state["extraction"]
+    embedding_texts = [
+        "\n".join(
+            part
+            for part in (
+                item.type,
+                item.title,
+                " ".join(item.labels),
+                json.dumps(_item_data(item), ensure_ascii=False, sort_keys=True),
+            )
+            if part
+        )
+        for item in extraction.items
+    ]
+    embeddings = await asyncio.to_thread(embed_texts, embedding_texts)
     async with SessionFactory() as session:
         types = (
             await session.scalars(
@@ -328,7 +351,7 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
         await session.execute(
             delete(KnowledgeItem).where(KnowledgeItem.source_id == source.id)
         )
-        for item in extraction.items:
+        for item, embedding in zip(extraction.items, embeddings, strict=True):
             normalized_type = item.type.strip()
             existing = by_name.get(normalized_type.casefold())
             cardinality = existing.cardinality if existing is not None else item.cardinality
@@ -350,7 +373,7 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
                     title=item.title,
                     data=_item_data(item),
                     labels=item.labels,
-                    embedding=None,
+                    embedding=embedding,
                 )
             )
         source.status = KnowledgeSourceStatus.SUCCESS

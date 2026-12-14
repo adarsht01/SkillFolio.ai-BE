@@ -1,18 +1,19 @@
-"""Authenticated user profile endpoints."""
+"""Public profile lookup and authenticated user profile endpoints."""
 
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, UploadFile, status
+from fastapi import APIRouter, File, Form, Path, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from skillfolio_api.api.dependencies import CurrentUser, DatabaseSession
-from skillfolio_api.core.api_errors import ApiException, COMMON_ERROR_RESPONSES
+from skillfolio_api.core.api_errors import COMMON_ERROR_RESPONSES, ApiException
 from skillfolio_api.core.error_messages import ErrorCode, ErrorMessages
+from skillfolio_api.models.llm_credential import LlmCredential
 from skillfolio_api.models.user import User
-from skillfolio_api.schemas.auth import UserResponse
+from skillfolio_api.schemas.auth import PublicUserResponse, UserResponse
 from skillfolio_api.schemas.validators import (
     USERNAME_PATTERN,
     validate_person_name,
@@ -20,6 +21,7 @@ from skillfolio_api.schemas.validators import (
 )
 from skillfolio_api.services.supabase_storage import (
     SupabaseStorageError,
+    create_profile_picture_url,
     delete_profile_picture,
     upload_profile_picture,
 )
@@ -33,6 +35,62 @@ SUPPORTED_IMAGE_TYPES = {
     "image/png": "png",
     "image/webp": "webp",
 }
+
+
+@router.get("/users/me", response_model=UserResponse)
+async def get_current_user_data(current_user: CurrentUser) -> User:
+    """Return the signed-in user's private profile and assistant status."""
+    return current_user
+
+
+@router.get("/users/public/{user_name}", response_model=PublicUserResponse)
+async def get_public_user(
+    user_name: Annotated[str, Path(min_length=4, max_length=64, pattern=USERNAME_PATTERN)],
+    session: DatabaseSession,
+) -> PublicUserResponse:
+    """Return public profile fields without requiring a bearer token."""
+    normalized_user_name = validate_user_name(user_name)
+    user = await session.scalar(
+        select(User).where(func.lower(User.user_name) == normalized_user_name.lower())
+    )
+    if user is None:
+        raise ApiException(status.HTTP_404_NOT_FOUND, ErrorCode.NOT_FOUND, ErrorMessages.NOT_FOUND)
+
+    profile_pic_url = None
+    if user.profile_pic:
+        try:
+            profile_pic_url = await run_in_threadpool(
+                create_profile_picture_url, user.profile_pic
+            )
+        except SupabaseStorageError as exc:
+            if exc.not_configured:
+                raise ApiException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    ErrorCode.STORAGE_NOT_CONFIGURED,
+                    ErrorMessages.STORAGE_NOT_CONFIGURED,
+                ) from exc
+            raise ApiException(
+                status.HTTP_502_BAD_GATEWAY,
+                ErrorCode.STORAGE_OPERATION_FAILED,
+                ErrorMessages.STORAGE_OPERATION_FAILED,
+            ) from exc
+
+    credential_id = await session.scalar(
+        select(LlmCredential.id)
+        .where(
+            LlmCredential.user_id == user.id,
+            LlmCredential.provider.in_(["openai", "groq"]),
+        )
+        .limit(1)
+    )
+
+    return PublicUserResponse(
+        user_name=user.user_name,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        profile_pic=profile_pic_url,
+        api_key_configure=credential_id is not None,
+    )
 
 
 @router.put("/users", response_model=UserResponse)

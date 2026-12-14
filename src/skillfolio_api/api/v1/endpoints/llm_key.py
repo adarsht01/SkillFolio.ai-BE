@@ -36,7 +36,8 @@ async def configure_llm_key(
     if not payload.api_key:
         if credential is not None:
             await session.delete(credential)
-            await session.commit()
+        current_user.llm_error = None
+        await session.commit()
         return LlmKeyResponse(provider=provider, configured=False)
 
     encrypted_key, key_version = encrypt_llm_key(payload.api_key)
@@ -51,5 +52,6 @@ async def configure_llm_key(
     else:
         credential.encrypted_api_key = encrypted_key
         credential.encryption_key_version = key_version
+    current_user.llm_error = None
     await session.commit()
     return LlmKeyResponse(provider=provider, configured=True)

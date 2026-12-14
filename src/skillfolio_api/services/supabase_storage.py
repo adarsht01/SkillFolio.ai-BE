@@ -84,7 +84,9 @@ def download_knowledge_document(object_key: str) -> bytes:
     """Download an original knowledge document from Supabase Storage."""
     settings = get_settings()
     try:
-        response = _storage_client().get_object(Bucket=settings.supabase_bucket_name, Key=object_key)
+        response = _storage_client().get_object(
+            Bucket=settings.supabase_bucket_name, Key=object_key
+        )
         return response["Body"].read()
     except (BotoCoreError, ClientError, KeyError) as exc:
         raise SupabaseStorageError("Could not download knowledge document") from exc
@@ -106,3 +108,16 @@ def delete_profile_picture(object_key: str) -> None:
         _storage_client().delete_object(Bucket=settings.supabase_bucket_name, Key=object_key)
     except (BotoCoreError, ClientError) as exc:
         raise SupabaseStorageError("Could not delete profile picture") from exc
+
+
+def create_profile_picture_url(object_key: str, expires_in: int = 3600) -> str:
+    """Create a temporary read URL for a profile picture stored in Supabase."""
+    settings = get_settings()
+    try:
+        return _storage_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": settings.supabase_bucket_name, "Key": object_key},
+            ExpiresIn=expires_in,
+        )
+    except (BotoCoreError, ClientError) as exc:
+        raise SupabaseStorageError("Could not create a profile picture URL") from exc

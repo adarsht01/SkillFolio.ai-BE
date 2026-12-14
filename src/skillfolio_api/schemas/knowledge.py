@@ -16,10 +16,18 @@ class KnowledgeSourceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    source_type: str
     file_name: str | None
     status: KnowledgeSourceStatus
     created_at: datetime
+    is_active: bool
     processing_error: str | None = None
+
+
+class KnowledgeSourceActiveUpdate(BaseModel):
+    """Request to activate or deactivate one knowledge source."""
+
+    is_active: bool
 
 
 class KnowledgeQueryRequest(BaseModel):
