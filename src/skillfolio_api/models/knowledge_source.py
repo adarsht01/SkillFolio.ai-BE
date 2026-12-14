@@ -76,6 +76,7 @@ class KnowledgeSource(Base):
         nullable=False, default=True, server_default=text("true")
     )
     raw_text: Mapped[str | None] = mapped_column(Text)
+    processing_error: Mapped[str | None] = mapped_column(Text)
 
     user: Mapped["User"] = relationship(back_populates="knowledge_sources")
     items: Mapped[list["KnowledgeItem"]] = relationship(

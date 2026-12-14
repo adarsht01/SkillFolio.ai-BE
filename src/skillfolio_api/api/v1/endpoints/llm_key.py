@@ -11,6 +11,7 @@ from skillfolio_api.models.llm_credential import LlmCredential
 from skillfolio_api.schemas.llm import LlmKeyRequest, LlmKeyResponse
 
 router = APIRouter(responses=COMMON_ERROR_RESPONSES)
+SUPPORTED_PROVIDERS = {"openai", "groq"}
 
 
 @router.put("/llmkey", response_model=LlmKeyResponse)
@@ -19,7 +20,7 @@ async def configure_llm_key(
 ) -> LlmKeyResponse:
     """Save an encrypted provider key, or clear it when the value is empty."""
     provider = payload.provider.strip().lower()
-    if not provider:
+    if provider not in SUPPORTED_PROVIDERS:
         raise ApiException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             ErrorCode.INVALID_PROVIDER,

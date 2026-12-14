@@ -69,3 +69,15 @@ def encrypt_llm_key(api_key: str) -> tuple[str, str]:
     """Encrypt a provider key before it is persisted."""
     encrypted = _credential_cipher().encrypt(api_key.encode("utf-8")).decode("ascii")
     return encrypted, "fernet-v1"
+
+
+def decrypt_llm_key(encrypted_api_key: str) -> str:
+    """Decrypt a user's stored provider key for an outbound provider request."""
+    try:
+        return _credential_cipher().decrypt(encrypted_api_key.encode("ascii")).decode("utf-8")
+    except Exception as exc:
+        raise ApiException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.LLM_ENCRYPTION_NOT_CONFIGURED,
+            ErrorMessages.LLM_ENCRYPTION_NOT_CONFIGURED,
+        ) from exc

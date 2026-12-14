@@ -61,6 +61,44 @@ def upload_profile_picture(user_id: UUID, content: bytes, content_type: str, ext
     return object_key
 
 
+def upload_knowledge_document(
+    user_id: UUID, source_id: UUID, content: bytes, content_type: str, file_name: str
+) -> str:
+    """Upload an original knowledge document and return its object key."""
+    settings = get_settings()
+    suffix = file_name.rsplit(".", 1)[-1].lower()
+    object_key = f"users/{user_id}/knowledge/{source_id}.{suffix}"
+    try:
+        _storage_client().put_object(
+            Bucket=settings.supabase_bucket_name,
+            Key=object_key,
+            Body=content,
+            ContentType=content_type,
+        )
+    except (BotoCoreError, ClientError) as exc:
+        raise SupabaseStorageError("Could not upload knowledge document") from exc
+    return object_key
+
+
+def download_knowledge_document(object_key: str) -> bytes:
+    """Download an original knowledge document from Supabase Storage."""
+    settings = get_settings()
+    try:
+        response = _storage_client().get_object(Bucket=settings.supabase_bucket_name, Key=object_key)
+        return response["Body"].read()
+    except (BotoCoreError, ClientError, KeyError) as exc:
+        raise SupabaseStorageError("Could not download knowledge document") from exc
+
+
+def delete_knowledge_document(object_key: str) -> None:
+    """Delete an uploaded knowledge document during upload rollback."""
+    settings = get_settings()
+    try:
+        _storage_client().delete_object(Bucket=settings.supabase_bucket_name, Key=object_key)
+    except (BotoCoreError, ClientError) as exc:
+        raise SupabaseStorageError("Could not delete knowledge document") from exc
+
+
 def delete_profile_picture(object_key: str) -> None:
     """Delete a stored profile picture by its object key."""
     settings = get_settings()

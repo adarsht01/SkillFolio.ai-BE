@@ -55,7 +55,7 @@ class ErrorMessages:
     DATABASE_UNAVAILABLE = "The database is temporarily unavailable."
     NOT_FOUND = "The requested resource was not found."
     INTERNAL_SERVER_ERROR = "An unexpected error occurred. Please try again."
-    INVALID_PROVIDER = "Provider cannot be blank."
+    INVALID_PROVIDER = "Provider must be one of: openai, groq."
     FORBIDDEN = "You do not have permission to perform this action."
     METHOD_NOT_ALLOWED = "This method is not allowed for the requested resource."
     CONFLICT = "The request conflicts with the current resource state."
