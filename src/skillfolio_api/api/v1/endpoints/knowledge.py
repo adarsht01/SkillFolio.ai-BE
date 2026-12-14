@@ -163,6 +163,7 @@ async def upload_knowledge_source(
         await session.commit()
         await session.refresh(source)
         background_tasks.add_task(process_document, source.id, current_user.id, None, None)
+        logger.info("Knowledge source accepted source_id=%s user_id=%s source_type=manual task=queued", source.id, current_user.id)
         return source
 
     assert file is not None
@@ -236,6 +237,13 @@ async def upload_knowledge_source(
         raise
 
     background_tasks.add_task(process_document, source.id, current_user.id, file_name, object_key)
+    logger.info(
+        "Knowledge source accepted source_id=%s user_id=%s source_type=file file_name=%s file_size_bytes=%d task=queued",
+        source.id,
+        current_user.id,
+        file_name,
+        len(content),
+    )
     return source
 
 
@@ -376,5 +384,11 @@ async def retry_knowledge_source(
         current_user.id,
         source.file_name,
         source.s3_object_key,
+    )
+    logger.info(
+        "Knowledge source retry accepted source_id=%s user_id=%s source_type=%s task=queued",
+        source.id,
+        current_user.id,
+        source.source_type.value,
     )
     return source

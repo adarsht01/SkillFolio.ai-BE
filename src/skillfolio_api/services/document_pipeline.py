@@ -4,6 +4,7 @@ import asyncio
 from io import BytesIO
 import json
 import logging
+from time import perf_counter
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -189,6 +190,8 @@ def _read_document(content: bytes, file_name: str) -> str:
 
 
 async def mark_processing(state: PipelineState) -> dict[str, Any]:
+    stage_started = perf_counter()
+    logger.info("Source pipeline stage started source_id=%s stage=mark_processing", state["source_id"])
     async with SessionFactory() as session:
         source = await session.get(KnowledgeSource, state["source_id"])
         if source is None:
@@ -196,26 +199,57 @@ async def mark_processing(state: PipelineState) -> dict[str, Any]:
         source.status = KnowledgeSourceStatus.IN_PROGRESS
         source.processing_error = None
         await session.commit()
+    logger.info(
+        "Source pipeline stage completed source_id=%s stage=mark_processing duration_ms=%d status=%s",
+        state["source_id"],
+        int((perf_counter() - stage_started) * 1000),
+        KnowledgeSourceStatus.IN_PROGRESS.value,
+    )
     return {}
 
 
 async def parse_document(state: PipelineState) -> dict[str, Any]:
+    stage_started = perf_counter()
+    logger.info("Source pipeline stage started source_id=%s stage=parse_document", state["source_id"])
     async with SessionFactory() as session:
         source = await session.get(KnowledgeSource, state["source_id"])
         if source is None:
             raise ValueError("Knowledge source no longer exists")
         if source.source_type == KnowledgeSourceType.MANUAL:
+            logger.info("Source text parsing started source_id=%s source_type=manual", state["source_id"])
             raw_text = (source.raw_text or "").strip()
             if not raw_text:
                 raise ValueError("The additional information text is empty")
+            logger.info(
+                "Source pipeline stage completed source_id=%s stage=parse_document duration_ms=%d text_chars=%d source_type=manual",
+                state["source_id"],
+                int((perf_counter() - stage_started) * 1000),
+                len(raw_text),
+            )
             return {"raw_text": raw_text}
 
     file_name = state.get("file_name")
     object_key = state.get("object_key")
     if not file_name or not object_key:
         raise ValueError("The file source is missing its stored document")
+    download_started = perf_counter()
+    logger.info("Source document download started source_id=%s", state["source_id"])
     content = await asyncio.to_thread(download_knowledge_document, object_key)
+    logger.info(
+        "Source document download completed source_id=%s duration_ms=%d bytes=%d",
+        state["source_id"],
+        int((perf_counter() - download_started) * 1000),
+        len(content),
+    )
+    parse_started = perf_counter()
+    logger.info("Source document text extraction started source_id=%s file_name=%s", state["source_id"], file_name)
     raw_text = await asyncio.to_thread(_read_document, content, file_name)
+    logger.info(
+        "Source document text extraction completed source_id=%s duration_ms=%d text_chars=%d",
+        state["source_id"],
+        int((perf_counter() - parse_started) * 1000),
+        len(raw_text),
+    )
     if not raw_text:
         raise ValueError("The document contains no extractable text")
     async with SessionFactory() as session:
@@ -224,10 +258,22 @@ async def parse_document(state: PipelineState) -> dict[str, Any]:
             raise ValueError("Knowledge source no longer exists")
         source.raw_text = raw_text
         await session.commit()
+    logger.info(
+        "Source pipeline stage completed source_id=%s stage=parse_document duration_ms=%d text_chars=%d",
+        state["source_id"],
+        int((perf_counter() - stage_started) * 1000),
+        len(raw_text),
+    )
     return {"raw_text": raw_text}
 
 
 async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
+    stage_started = perf_counter()
+    logger.info(
+        "Source pipeline stage started source_id=%s stage=extract_knowledge text_chars=%d",
+        state["source_id"],
+        len(state.get("raw_text", "")),
+    )
     async with SessionFactory() as session:
         credentials = (
             await session.scalars(
@@ -256,6 +302,14 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
         {"type": item.type, "cardinality": item.cardinality.value, "description": item.description or ""}
         for item in types
     ]
+    chunks = _split_text(state["raw_text"])
+    logger.info(
+        "Source extraction configured source_id=%s provider=%s existing_types=%d chunks=%d",
+        state["source_id"],
+        provider,
+        len(existing_types),
+        len(chunks),
+    )
     prompt_prefix = (
         "Extract useful, durable facts from the supplied document as knowledge items. "
         "Reuse an existing type when it fits, and always copy that type's cardinality exactly. "
@@ -309,7 +363,6 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
     )
     try:
         extracted_items: list[ExtractedKnowledgeItem] = []
-        chunks = _split_text(state["raw_text"])
         for index, chunk in enumerate(chunks, start=1):
             prompt = (
                 f"Document section {index} of {len(chunks)}. Extract facts from this section only.\n\n"
@@ -327,10 +380,28 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
                 },
                 {"role": "user", "content": prompt},
             ]
+            chunk_started = perf_counter()
+            logger.info(
+                "Source extraction request started source_id=%s provider=%s chunk=%d/%d chunk_chars=%d",
+                state["source_id"],
+                provider,
+                index,
+                len(chunks),
+                len(chunk),
+            )
             extraction = await _request_extraction(
                 client, provider, messages, state["source_id"]
             )
             extracted_items.extend(extraction.items)
+            logger.info(
+                "Source extraction request completed source_id=%s provider=%s chunk=%d/%d duration_ms=%d items=%d",
+                state["source_id"],
+                provider,
+                index,
+                len(chunks),
+                int((perf_counter() - chunk_started) * 1000),
+                len(extraction.items),
+            )
             # Teach subsequent sections about any new types introduced earlier in this document.
             known = {entry["type"].casefold() for entry in existing_types}
             for item in extraction.items:
@@ -346,12 +417,25 @@ async def extract_knowledge(state: PipelineState) -> dict[str, Any]:
         extraction = KnowledgeExtraction(items=extracted_items)
     finally:
         await client.close()
+    logger.info(
+        "Source pipeline stage completed source_id=%s stage=extract_knowledge duration_ms=%d items=%d provider=%s",
+        state["source_id"],
+        int((perf_counter() - stage_started) * 1000),
+        len(extraction.items),
+        provider,
+    )
     return {"extraction": extraction, "api_key": api_key, "provider": provider}
 
 
 async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
+    stage_started = perf_counter()
     extraction = state["extraction"]
     items = extraction.items
+    logger.info(
+        "Source pipeline stage started source_id=%s stage=persist_knowledge extracted_items=%d",
+        state["source_id"],
+        len(items),
+    )
     async with SessionFactory() as session:
         source = await session.get(KnowledgeSource, state["source_id"])
         if source is None:
@@ -395,7 +479,19 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
         )
         for item in items
     ]
+    embedding_started = perf_counter()
+    logger.info(
+        "Source embedding generation started source_id=%s items=%d",
+        state["source_id"],
+        len(embedding_texts),
+    )
     embeddings = await asyncio.to_thread(embed_texts, embedding_texts)
+    logger.info(
+        "Source embedding generation completed source_id=%s duration_ms=%d embeddings=%d",
+        state["source_id"],
+        int((perf_counter() - embedding_started) * 1000),
+        len(embeddings),
+    )
     async with SessionFactory() as session:
         types = (
             await session.scalars(
@@ -437,6 +533,13 @@ async def persist_knowledge(state: PipelineState) -> dict[str, Any]:
         source.status = KnowledgeSourceStatus.SUCCESS
         source.processing_error = None
         await session.commit()
+    logger.info(
+        "Source pipeline stage completed source_id=%s stage=persist_knowledge duration_ms=%d items=%d status=%s",
+        state["source_id"],
+        int((perf_counter() - stage_started) * 1000),
+        len(items),
+        KnowledgeSourceStatus.SUCCESS.value,
+    )
     return {}
 
 
@@ -457,6 +560,13 @@ async def process_document(
     source_id: UUID, user_id: UUID, file_name: str | None, object_key: str | None
 ) -> None:
     """Run the graph as a queued FastAPI background task and record failures."""
+    pipeline_started = perf_counter()
+    logger.info(
+        "Source pipeline started source_id=%s user_id=%s file_name=%s",
+        source_id,
+        user_id,
+        file_name or "<manual>",
+    )
     try:
         await document_graph.ainvoke(
             {
@@ -466,13 +576,29 @@ async def process_document(
                 "object_key": object_key,
             }
         )
+        logger.info(
+            "Source pipeline completed source_id=%s user_id=%s duration_ms=%d",
+            source_id,
+            user_id,
+            int((perf_counter() - pipeline_started) * 1000),
+        )
     except Exception:
         logger.exception("Knowledge source processing failed: %s", source_id)
-        async with SessionFactory() as session:
-            source = await session.get(KnowledgeSource, source_id)
-            if source is not None:
-                source.status = KnowledgeSourceStatus.FAILED
-                source.processing_error = (
-                    "Knowledge source processing failed. Check storage and configured LLM provider settings, then retry."
-                )
-                await session.commit()
+        try:
+            async with SessionFactory() as session:
+                source = await session.get(KnowledgeSource, source_id)
+                if source is not None:
+                    source.status = KnowledgeSourceStatus.FAILED
+                    source.processing_error = (
+                        "Knowledge source processing failed. Check storage and configured LLM provider settings, then retry."
+                    )
+                    await session.commit()
+                    logger.info(
+                        "Source pipeline marked failed source_id=%s duration_ms=%d",
+                        source_id,
+                        int((perf_counter() - pipeline_started) * 1000),
+                    )
+                else:
+                    logger.error("Could not mark source failed; source no longer exists source_id=%s", source_id)
+        except Exception:
+            logger.exception("Could not persist failed status for source_id=%s", source_id)
